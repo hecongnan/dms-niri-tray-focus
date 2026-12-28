@@ -1,6 +1,6 @@
 --- a/Services/NotificationService.qml
 +++ b/Services/NotificationService.qml
-@@ -1047,13 +1047,72 @@
+@@ -1047,13 +1047,75 @@
              dismissNotification(w);
      }
  
@@ -14,6 +14,9 @@
 +                 /^(open|show|view)(\s|$)|^(打开|显示|查看)/i.test((action.text || "").trim()))) {
 +            notificationFocus.keys = [wrapper.desktopEntry, wrapper.appName]
 +                .map(value => notificationFocus.key(value)).filter(k => k && k !== "app");
++            // Codex Desktop sends notifications under the ChatGPT desktop entry.
++            if (notificationFocus.keys.includes("chatgpt"))
++                notificationFocus.keys = notificationFocus.keys.concat(["codexdesktop"]);
 +            notificationFocus.previous = NiriService.lastFocusedWindowId;
 +            notificationFocus.remaining = 4;
 +            if (notificationFocus.keys.length)
