@@ -1,4 +1,4 @@
-# DMS + niri：托盘点击聚焦补丁
+# DMS + niri：托盘与通知点击聚焦补丁
 
 Standalone tray focus patch for **DankMaterialShell 1.6.2 + niri**.
 独立于个人 NixOS 配置，不需要 sudo。克隆此公开仓库或下载源码压缩包即可使用。
@@ -8,7 +8,21 @@ git clone https://github.com/hecongnan/dms-niri-tray-focus.git
 cd dms-niri-tray-focus
 ```
 
-## 行为
+## DMS 2.1.2 通知聚焦（独立补丁）
+
+在 niri 下，通知默认操作和“打开 / 显示 / 查看”会先调用应用原有操作。若焦点未变化，DMS 会在 250 毫秒后按 desktop entry 或应用名匹配窗口，最多检查 4 次。应用标识不匹配时可能无法聚焦。此补丁不依赖托盘脚本。
+
+在仓库根目录执行以下命令，将 DMS 2.1.2 的可写 QML 副本路径替换为实际路径（包含 shell.qml）。请勿直接修改 Nix store。
+
+```sh
+shell_dir=/path/to/quickshell/dms
+patch --dry-run --batch --fuzz=0 -d "$shell_dir" -p1 < notification-focus-2.1.2.patch &&
+  patch --batch --fuzz=0 -d "$shell_dir" -p1 < notification-focus-2.1.2.patch
+```
+
+让 DMS 使用该副本启动（`dms --config "$shell_dir" run --session`），避免同时运行两个实例。回滚时切回原目录并重启。下方的安装器只适用于 1.6.2 托盘补丁。
+
+## DMS 1.6.2 托盘补丁行为
 
 - 左键点击普通应用托盘：已有窗口就聚焦；多个窗口选择最近使用的窗口。
 - 优先精确匹配托盘 Id 与窗口 app_id；通用 Chromium 托盘 Id 则通过会话 D-Bus 匹配 PID。

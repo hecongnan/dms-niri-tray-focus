@@ -1,0 +1,170 @@
+--- a/Services/NotificationService.qml
++++ b/Services/NotificationService.qml
+@@ -1047,13 +1047,72 @@
+             dismissNotification(w);
+     }
+ 
++    // Keep the native action (deep links, restoring hidden windows) and
++    // give the client time to activate its own window before intervening.
++    function invokeWithFocus(wrapper, action) {
++        notificationFocus.stop();
++        if (CompositorService.isNiri && wrapper &&
++                (action.identifier === "default" ||
++                 /^(open|show|view)([-_ ](app|window|main|message))?$|^(打开|显示|查看)(应用|窗口|主窗口|消息)?$/i.test(action.identifier) ||
++                 /^(open|show|view)(\s|$)|^(打开|显示|查看)/i.test((action.text || "").trim()))) {
++            notificationFocus.keys = [wrapper.desktopEntry, wrapper.appName]
++                .map(value => notificationFocus.key(value)).filter(k => k && k !== "app");
++            notificationFocus.previous = NiriService.lastFocusedWindowId;
++            notificationFocus.remaining = 4;
++            if (notificationFocus.keys.length)
++                notificationFocus.start();
++        }
++        action.invoke();
++    }
++
++    Timer {
++        id: notificationFocus
++        interval: 250
++        repeat: true
++        property var keys: []
++        property var previous
++        property int remaining
++
++        function key(value) {
++            const normalized = (value || "").toLowerCase().trim().replace(/\.desktop$/, "").replace(/[ _-]/g, "");
++            if (["微信", "com.tencent.wechat", "weixin"].includes(normalized)) return "wechat";
++            if (normalized === "codex") return "codexdesktop";
++            if (normalized === "antigravity") return "antigravityapp";
++            return normalized;
++        }
++
++        onTriggered: {
++            // Respect a focus change by the client or the user.
++            if (previous !== NiriService.lastFocusedWindowId) {
++                stop();
++                return;
++            }
++            const windows = NiriService.windows;
++            for (const name of keys) {
++                let matches = windows.filter(w => key(w.app_id) === name);
++                if (!matches.length)
++                    matches = windows.filter(w => key(w.app_id).endsWith("." + name));
++                if (!matches.length)
++                    continue;
++                stop();
++                if (matches.some(w => w.is_focused))
++                    return;
++                matches.sort((a, b) => (b.focus_timestamp?.secs || 0) - (a.focus_timestamp?.secs || 0));
++                NiriService.focusWindow(matches[0].id);
++                return;
++            }
++            if (--remaining <= 0)
++                stop();
++        }
++    }
++
+     function invokeLastNotification() {
+         const w = notifications[notifications.length - 1];
+         const actions = w?.actions || [];
+         const action = actions.find(a => a.identifier === "default") || actions[0];
+         if (!action?.invoke)
+             return false;
+-        action.invoke();
++        invokeWithFocus(w, action);
+         dismissNotification(w);
+         return true;
+     }
+--- a/Modules/Notifications/Popup/NotificationPopup.qml
++++ b/Modules/Notifications/Popup/NotificationPopup.qml
+@@ -209,7 +209,7 @@
+         const action = popupActions.defaultAction(notificationData);
+         if (!action?.invoke)
+             return;
+-        action.invoke();
++        NotificationService.invokeWithFocus(win.notificationData, action);
+         NotificationService.dismissNotification(notificationData);
+     }
+ 
+@@ -724,7 +724,7 @@
+                         onActionRequested: action => {
+                             if (!action?.invoke || win.exiting)
+                                 return;
+-                            action.invoke();
++                            NotificationService.invokeWithFocus(win.notificationData, action);
+                             win.dismissPopupReliably();
+                         }
+                         onBodyClicked: {
+@@ -739,7 +739,7 @@
+                                 return;
+                             }
+                             if (win.notificationData.actions?.length > 0) {
+-                                win.notificationData.actions[0].invoke();
++                                NotificationService.invokeWithFocus(win.notificationData, win.notificationData.actions[0]);
+                                 NotificationService.dismissNotification(win.notificationData);
+                                 return;
+                             }
+--- a/Modules/Notifications/Center/NotificationCard.qml
++++ b/Modules/Notifications/Center/NotificationCard.qml
+@@ -46,10 +46,10 @@
+         NotificationService.toggleGroupExpansion(notificationGroup?.key || "");
+     }
+ 
+-    function invokeAction(action) {
++    function invokeAction(wrapper, action) {
+         if (!action?.invoke)
+             return;
+-        action.invoke();
++        NotificationService.invokeWithFocus(wrapper, action);
+         PopoutService.closeNotificationCenter();
+     }
+ 
+@@ -103,13 +103,13 @@
+         onExpandRequested: NotificationService.toggleMessageExpansion((notificationData?.notification?.id || "") + "_desc")
+         onGroupToggleRequested: root.toggleGroup()
+         onDismissRequested: NotificationService.dismissGroup(root.notificationGroup?.key || "")
+-        onActionRequested: action => root.invokeAction(action)
++        onActionRequested: action => root.invokeAction(notificationData, action)
+         onBodyClicked: {
+             if (groupCount > 1) {
+                 root.toggleGroup();
+                 return;
+             }
+-            root.invokeAction(contextActions.defaultAction(notificationData));
++            root.invokeAction(notificationData, contextActions.defaultAction(notificationData));
+         }
+         onContextMenuRequested: (x, y) => root.openContextMenu(collapsedCard, collapsedCard.notificationData)
+     }
+@@ -209,8 +209,8 @@
+                     descriptionExpanded: NotificationService.expandedMessages[(notificationData?.notification?.id || "") + "_desc"] || false
+                     onExpandRequested: NotificationService.toggleMessageExpansion((notificationData?.notification?.id || "") + "_desc")
+                     onDismissRequested: NotificationService.dismissNotification(row.modelData)
+-                    onActionRequested: action => root.invokeAction(action)
+-                    onBodyClicked: root.invokeAction(contextActions.defaultAction(notificationData))
++                    onActionRequested: action => root.invokeAction(notificationData, action)
++                    onBodyClicked: root.invokeAction(notificationData, contextActions.defaultAction(notificationData))
+                     onContextMenuRequested: (x, y) => root.openContextMenu(message, row.modelData)
+                 }
+ 
+--- a/Modules/Notifications/Center/NotificationKeyboardController.qml
++++ b/Modules/Notifications/Center/NotificationKeyboardController.qml
+@@ -239,7 +239,8 @@
+         if (actionIndex >= 0 && actionIndex < actions.length) {
+             const action = actions[actionIndex];
+             if (action.invoke) {
+-                action.invoke();
++                const wrapper = currentItem.type === "group" ? group.latestNotification : group.notifications[currentItem.notificationIndex];
++                NotificationService.invokeWithFocus(wrapper, action);
+                 if (onClose)
+                     onClose();
+             }
+--- a/Modules/DIsland/IslandNotificationSource.qml
++++ b/Modules/DIsland/IslandNotificationSource.qml
+@@ -135,7 +135,7 @@
+     function activate() {
+         const actions = currentWrapper?.actions || [];
+         if (actions.length > 0)
+-            actions[0].invoke();
++            NotificationService.invokeWithFocus(currentWrapper, actions[0]);
+         dismiss();
+     }
+ 
